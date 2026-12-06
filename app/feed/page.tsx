@@ -2,14 +2,14 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react'
 import {
-  Settings, Share2, Trash2, Plus, Minus, Maximize2,
-  Play, Images, Check, Camera, Pencil, X, Download, Loader2, ImageDown,
+  Trash2, Plus, Minus, Maximize2,
+  Play, Images, Check, Pencil, X, Download, Loader2, ImageDown,
   ChevronLeft, ChevronRight, ChevronDown, Sparkles, Upload, RefreshCw,
   LayoutGrid, ImagePlus, Building2, CalendarClock, Shrink, FolderOpen, FileArchive
 } from 'lucide-react'
 import { converterSePreciso, ehImagemAceita, EXTENSOES_EXTRAS, otimizarParaJpeg } from '@/lib/imagens'
 import {
-  CHAVE_CATEGORIAS_FEED, CHAVE_EMPRESA_FEED, CHAVE_PERFIL_FEED,
+  CHAVE_CATEGORIAS_FEED, CHAVE_EMPRESA_FEED,
   apagarPreferencia, gravarCopiaLocal, lerCopiaLocal, lerPreferenciasRemotas,
   salvarPreferencia
 } from '@/lib/preferencias'
@@ -55,11 +55,6 @@ interface EmpresaResumo {
   avatar?: string
 }
 
-interface Profile {
-  name: string
-  bio: string
-  avatar: string
-}
 
 interface OrgProposal {
   carrosseis: { ids: string[]; produto: string }[]
@@ -74,13 +69,6 @@ interface AgentResult {
 
 const CATEGORIAS_KEY = CHAVE_CATEGORIAS_FEED
 
-const DEFAULT_PROFILE: Profile = {
-  name: 'Nome da Empresa',
-  bio: 'Descrição do que a empresa é como a biografia contendo até 150 caracteres',
-  avatar: ''
-}
-
-const PROFILE_KEY = CHAVE_PERFIL_FEED
 const EMPRESA_KEY = CHAVE_EMPRESA_FEED
 
 const STATUS_ROTULO: Record<StatusPost, string> = {
@@ -214,10 +202,6 @@ const mensagemDeFalha = (falhas: string[]) => {
 
 export default function FeedPage() {
   const [posts, setPosts] = useState<Post[]>([])
-  const [profile, setProfile] = useState<Profile>(DEFAULT_PROFILE)
-  const [profileLoaded, setProfileLoaded] = useState(false)
-  const [editOpen, setEditOpen] = useState(false)
-  const [copied, setCopied] = useState(false)
   const [view, setView] = useState({ scale: 1, tx: 0, ty: 0 })
   const [isPanning, setIsPanning] = useState(false)
   const [dragOverId, setDragOverId] = useState<string | null>(null)
@@ -277,7 +261,6 @@ export default function FeedPage() {
   const gridRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const selectInputRef = useRef<HTMLInputElement>(null)
-  const avatarInputRef = useRef<HTMLInputElement>(null)
   const carrInputRef = useRef<HTMLInputElement>(null)
   const pendingTypeRef = useRef<PostType>('single')
   const dragIdRef = useRef<string | null>(null)
@@ -286,38 +269,6 @@ export default function FeedPage() {
   const panRef = useRef<{ sx: number; sy: number; tx: number; ty: number } | null>(null)
   // vira true quando o Supabase responde: antes disso nada sobe para lá
   const nuvemLidaRef = useRef(false)
-
-  // ---- perfil e empresa (Supabase, com cópia no navegador) ----
-
-  // a cópia local abre a tela na hora; o Supabase chega logo depois e manda
-  useEffect(() => {
-    const local = lerCopiaLocal<Partial<Profile>>(PROFILE_KEY)
-    if (local) setProfile(prev => ({ ...prev, ...local }))
-
-    let ativo = true
-    const buscar = async () => {
-      const remotas = await lerPreferenciasRemotas()
-      if (!ativo) return
-      if (remotas) {
-        nuvemLidaRef.current = true
-        const salvo = remotas[PROFILE_KEY] as Partial<Profile> | undefined
-        if (salvo) setProfile({ ...DEFAULT_PROFILE, ...salvo })
-      }
-      setProfileLoaded(true)
-    }
-    void buscar()
-    // sem rede a tela não pode ficar travada esperando
-    const destravar = setTimeout(() => { if (ativo) setProfileLoaded(true) }, 4000)
-    return () => { ativo = false; clearTimeout(destravar) }
-  }, [])
-
-  // enquanto a nuvem não respondeu, grava só aqui: mandar o perfil padrão
-  // para o Supabase apagaria por cima do perfil de verdade
-  useEffect(() => {
-    if (!profileLoaded) return
-    if (nuvemLidaRef.current) void salvarPreferencia(PROFILE_KEY, profile)
-    else gravarCopiaLocal(PROFILE_KEY, profile)
-  }, [profile, profileLoaded])
 
   // ---- empresas ----
 
@@ -1327,34 +1278,8 @@ export default function FeedPage() {
 
   // ---- ações ----
 
-  const handleShare = async () => {
-    const text = `${profile.name}: ${posts.length} publicações planejadas no feed`
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: profile.name, text })
-      } else {
-        await navigator.clipboard.writeText(text)
-      }
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    } catch { /* usuário cancelou o share */ }
-  }
-
-  const handleAvatar = async (files: FileList | null) => {
-    if (!files?.[0]) return
-    try {
-      const src = await compress(await converterSePreciso(files[0]), 200)
-      setProfile(p => ({ ...p, avatar: src }))
-    } catch {
-      setAvisoFotos(mensagemDeFalha([files[0].name]))
-    }
-    if (avatarInputRef.current) avatarInputRef.current.value = ''
-  }
-
   // ---- render ----
 
-  const carousels = posts.filter(p => p.type === 'carousel').length
-  const reels = posts.filter(p => p.type === 'reels').length
   const totalCells = Math.max(Math.ceil((posts.length + 1) / 3) * 3, 9)
 
   // posição que cada foto selecionada terá dentro do carrossel (ordem de clique)
@@ -1759,95 +1684,10 @@ export default function FeedPage() {
           )}
         </div>
 
-        {/* Painel do perfil */}
+        {/* Painel da agenda */}
         <div className="w-72 border-l border-gray-200 dark:border-zinc-800 flex flex-col gap-6 p-6 overflow-y-auto shrink-0">
-          <div className="flex gap-3">
-            <button
-              onClick={() => avatarInputRef.current?.click()}
-              aria-label="Trocar foto de perfil"
-              className="group relative w-12 h-12 rounded-full bg-gray-300 dark:bg-zinc-700 shrink-0 overflow-hidden"
-            >
-              {profile.avatar && (
-                <img src={profile.avatar} alt="" className="w-full h-full object-cover" />
-              )}
-              <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 group-hover:opacity-100 transition-opacity">
-                <Camera size={14} />
-              </span>
-            </button>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-gray-900 dark:text-gray-50 mb-1 truncate">
-                {profile.name}
-              </p>
-              <p className="text-xs text-gray-600 dark:text-gray-400 line-clamp-3 whitespace-pre-wrap">
-                {profile.bio}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex gap-2">
-            <button
-              onClick={() => setEditOpen(o => !o)}
-              aria-label="Editar perfil"
-              className={`flex-1 p-2 rounded transition-colors flex items-center justify-center ${editOpen ? 'bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-zinc-800'}`}
-            >
-              <Settings size={16} />
-            </button>
-            <button
-              onClick={handleShare}
-              aria-label="Compartilhar"
-              className="flex-1 p-2 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded transition-colors flex items-center justify-center"
-            >
-              {copied ? <Check size={16} className="text-green-600 dark:text-green-500" /> : <Share2 size={16} />}
-            </button>
-          </div>
-
-          {editOpen && (
-            <div className="flex flex-col gap-3 border border-gray-200 dark:border-zinc-800 rounded-lg p-4">
-              <div>
-                <label className="block text-[10px] uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1.5">
-                  Nome
-                </label>
-                <input
-                  type="text"
-                  value={profile.name}
-                  onChange={(e) => setProfile(p => ({ ...p, name: e.target.value }))}
-                  className="w-full px-3 py-2 text-sm bg-transparent border border-gray-300 dark:border-zinc-700 rounded text-gray-900 dark:text-gray-100 focus:outline-none focus:border-gray-500 dark:focus:border-zinc-500"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1.5">
-                  Bio
-                </label>
-                <textarea
-                  value={profile.bio}
-                  onChange={(e) => setProfile(p => ({ ...p, bio: e.target.value.slice(0, 150) }))}
-                  rows={3}
-                  className="w-full px-3 py-2 text-sm bg-transparent border border-gray-300 dark:border-zinc-700 rounded text-gray-900 dark:text-gray-100 focus:outline-none focus:border-gray-500 dark:focus:border-zinc-500 resize-none"
-                />
-                <p className="text-[10px] text-gray-400 dark:text-zinc-600 mt-1 text-right">
-                  {profile.bio.length}/150
-                </p>
-              </div>
-            </div>
-          )}
-
-          <div className="grid grid-cols-3 gap-4 border-t border-gray-200 dark:border-zinc-800 pt-6">
-            <div>
-              <p className="text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Posts</p>
-              <p className="text-xl font-light text-gray-900 dark:text-gray-50">{posts.length}</p>
-            </div>
-            <div>
-              <p className="text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Carrosséis</p>
-              <p className="text-xl font-light text-gray-900 dark:text-gray-50">{carousels}</p>
-            </div>
-            <div>
-              <p className="text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1">Reels</p>
-              <p className="text-xl font-light text-gray-900 dark:text-gray-50">{reels}</p>
-            </div>
-          </div>
-
           {/* Agenda do feed */}
-          <div className="border-t border-gray-200 dark:border-zinc-800 pt-6">
+          <div>
             <button
               onClick={() => setAgendaOpen(o => !o)}
               className="w-full flex items-center justify-between text-left mb-3"
@@ -1928,13 +1768,6 @@ export default function FeedPage() {
           handleAgentUpload(e.target.files)
           e.target.value = ''
         }}
-      />
-      <input
-        ref={avatarInputRef}
-        type="file"
-        accept={`image/*,${EXTENSOES_EXTRAS.join(",")}`}
-        className="hidden"
-        onChange={(e) => handleAvatar(e.target.files)}
       />
       <input
         ref={carrInputRef}

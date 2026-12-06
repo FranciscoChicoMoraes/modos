@@ -4,12 +4,10 @@
 // que serve para a tela abrir na hora, sem esperar a rede, e para o app não
 // ficar sem nada se a tabela ainda não existir ou a internet cair.
 
-export const CHAVE_PERFIL_FEED = 'feed:profile'
 export const CHAVE_EMPRESA_FEED = 'feed:empresa'
 export const CHAVE_CATEGORIAS_FEED = 'feed:categorias'
 
 export const CHAVES_DO_APP = [
-  CHAVE_PERFIL_FEED,
   CHAVE_EMPRESA_FEED,
   CHAVE_CATEGORIAS_FEED
 ]

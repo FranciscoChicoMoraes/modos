@@ -39,7 +39,6 @@ type CandidaturaLocal = Record<string, unknown>
 
 const contarPreferencias = (): Achado[] => {
   const rotulos: Record<string, string> = {
-    'feed:profile': 'Perfil do feed (nome, bio e foto)',
     'feed:empresa': 'Empresa selecionada no feed',
     'feed:categorias': 'Categorias escolhidas pelo agente'
   }
