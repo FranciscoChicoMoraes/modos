@@ -255,7 +255,6 @@ export default function FeedPage() {
   const [empresaId, setEmpresaId] = useState<string | null>(null)
   const [empresaPronta, setEmpresaPronta] = useState(false)
   const [empresaOpen, setEmpresaOpen] = useState(false)
-  const [agendaOpen, setAgendaOpen] = useState(false)
 
   const wrapRef = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
@@ -712,9 +711,6 @@ export default function FeedPage() {
   }
 
   // publicações com data marcada, da mais próxima para a mais distante
-  const agenda = posts
-    .filter(p => p.agendadoEm)
-    .sort((a, b) => new Date(a.agendadoEm!).getTime() - new Date(b.agendadoEm!).getTime())
 
   useEffect(() => {
     if (!editId) return
@@ -1622,6 +1618,11 @@ export default function FeedPage() {
             <p className="text-[10px] text-gray-400 dark:text-zinc-600 text-center mt-2">↓ Primeira postagem</p>
           </div>
 
+          {/* Como usar o canvas */}
+          <p className="pointer-events-none absolute bottom-4 left-4 max-w-xs text-[11px] text-gray-400 dark:text-zinc-600 leading-relaxed">
+            Arraste as fotos no grid para reordenar. Scroll no canvas para zoom, arraste o fundo para mover. Passe o mouse numa publicação e clique no lápis para editar o carrossel. ⌘/Ctrl + clique seleciona fotos para juntá-las num carrossel.
+          </p>
+
           {/* Zoom flutuante */}
           <div
             data-no-pan
@@ -1684,67 +1685,6 @@ export default function FeedPage() {
           )}
         </div>
 
-        {/* Painel da agenda */}
-        <div className="w-72 border-l border-gray-200 dark:border-zinc-800 flex flex-col gap-6 p-6 overflow-y-auto shrink-0">
-          {/* Agenda do feed */}
-          <div>
-            <button
-              onClick={() => setAgendaOpen(o => !o)}
-              className="w-full flex items-center justify-between text-left mb-3"
-            >
-              <span className="text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
-                <CalendarClock size={12} />
-                Agenda
-              </span>
-              <span className="flex items-center gap-1.5 text-xs text-gray-400 dark:text-zinc-600">
-                {agenda.length}
-                <ChevronDown size={13} className={`transition-transform ${agendaOpen ? 'rotate-180' : ''}`} />
-              </span>
-            </button>
-
-            {agendaOpen && (
-              <div className="flex flex-col gap-1.5">
-                {agenda.length === 0 && (
-                  <p className="text-[11px] text-gray-400 dark:text-zinc-600 leading-relaxed">
-                    Nenhuma publicação agendada. Abra uma publicação no lápis e marque data e hora.
-                  </p>
-                )}
-                {agenda.map(post => (
-                  <button
-                    key={post.id}
-                    onClick={() => setEditId(post.id)}
-                    className="flex items-center gap-2 p-1.5 rounded hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors text-left"
-                  >
-                    <img src={post.imgs[0].src} alt="" className="w-8 h-10 rounded object-cover shrink-0" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-[11px] text-gray-700 dark:text-gray-300">
-                        {formatarDataHora(post.agendadoEm)}
-                      </span>
-                      <span className="block text-[10px] text-gray-400 dark:text-zinc-600 truncate">
-                        {post.legenda?.trim() || 'Sem legenda'}
-                      </span>
-                    </span>
-                    <span
-                      className={`shrink-0 px-1.5 py-0.5 rounded-full text-[9px] ${
-                        post.status === 'publicado'
-                          ? 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-400'
-                          : post.status === 'agendado'
-                            ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-400'
-                            : 'bg-gray-100 text-gray-500 dark:bg-zinc-800 dark:text-zinc-400'
-                      }`}
-                    >
-                      {STATUS_ROTULO[post.status ?? 'rascunho']}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <p className="text-[11px] text-gray-400 dark:text-zinc-600 leading-relaxed mt-auto">
-            Arraste as fotos no grid para reordenar. Scroll no canvas para zoom, arraste o fundo para mover. Passe o mouse numa publicação e clique no lápis para editar o carrossel. ⌘/Ctrl + clique seleciona fotos para juntá-las num carrossel.
-          </p>
-        </div>
       </div>
 
       <input
