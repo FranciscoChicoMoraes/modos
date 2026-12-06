@@ -4,8 +4,8 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import {
   Trash2, Plus, Minus, Maximize2,
   Play, Images, Check, Pencil, X, Download, Loader2, ImageDown,
-  ChevronLeft, ChevronRight, ChevronDown, Sparkles, Upload, RefreshCw,
-  LayoutGrid, ImagePlus, Building2, CalendarClock, Shrink, FolderOpen, FileArchive
+  ChevronLeft, ChevronRight, ChevronDown, Sparkles, MessageSquare, RefreshCw,
+  ImagePlus, Building2, CalendarClock, Shrink, FolderOpen, FileArchive
 } from 'lucide-react'
 import { converterSePreciso, ehImagemAceita, EXTENSOES_EXTRAS, otimizarParaJpeg } from '@/lib/imagens'
 import {
@@ -219,11 +219,9 @@ export default function FeedPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
 
   // ---- seleção de fotos pelo agente ----
-  const [agentImgs, setAgentImgs] = useState<PostImg[] | null>(null)
   const [agentRunning, setAgentRunning] = useState(false)
   const [agentResult, setAgentResult] = useState<AgentResult | null>(null)
   const [chosenCats, setChosenCats] = useState<string[]>([])
-  const [agentDownloading, setAgentDownloading] = useState(false)
   const [agentError, setAgentError] = useState<string | null>(null)
 
   // menus suspensos do header
@@ -259,7 +257,6 @@ export default function FeedPage() {
   const wrapRef = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const selectInputRef = useRef<HTMLInputElement>(null)
   const carrInputRef = useRef<HTMLInputElement>(null)
   const pendingTypeRef = useRef<PostType>('single')
   const dragIdRef = useRef<string | null>(null)
@@ -1079,51 +1076,51 @@ export default function FeedPage() {
 
   // ---- seleção de fotos pelo agente ----
 
-  const handleAgentUpload = async (list: FileList | null) => {
-    const { aceitos, recusados } = separarImagens(list)
-    if (aceitos.length === 0 && recusados.length === 0) return
+  // todas as fotos da grade, inclusive as de dentro dos carrosséis
+  const fotosDoFeed = posts.flatMap(p => p.imgs)
 
-    const { imgs, falhas } = await processarArquivos(aceitos)
-    const problemas = [...falhas, ...recusados]
-
-    if (imgs.length > 0) {
-      setAgentImgs(imgs)
-      setAgentResult(null)
-      setChosenCats([])
-    }
-    // no fluxo do agente o aviso aparece dentro do próprio pop-up
-    setAgentError(problemas.length > 0 ? mensagemDeFalha(problemas) : null)
-    if (imgs.length === 0 && problemas.length > 0) setAvisoFotos(mensagemDeFalha(problemas))
+  // a Claude recebe miniaturas em base64; a foto que veio do Storage chega
+  // como URL, então precisa ser baixada e reduzida antes de seguir
+  const miniaturaParaAnalise = async (img: PostImg): Promise<string> => {
+    if (img.src.startsWith('data:')) return img.src
+    const blob = await obterArquivo(img)
+    const arquivo = new File([blob], `${img.id}.jpg`, { type: blob.type || 'image/jpeg' })
+    return await compress(arquivo, 500)
   }
 
   const runAgent = async () => {
-    if (!agentImgs || agentImgs.length === 0 || agentRunning) return
+    if (fotosDoFeed.length === 0 || agentRunning) return
     setAgentRunning(true)
     setAgentError(null)
     try {
+      const miniaturas = await Promise.all(fotosDoFeed.map(miniaturaParaAnalise))
+
       // agente de categorias: identifica os produtos presentes nas fotos.
-      // TODO: seleção e otimização das melhores fotos (próxima etapa);
-      // por enquanto todas as fotos enviadas são mantidas.
+      // TODO: escrever as legendas a partir dos produtos marcados.
       const res = await fetch('/api/feed/categorias', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fotos: agentImgs.map(img => ({ src: img.src })) })
+        body: JSON.stringify({ fotos: miniaturas.map(src => ({ src })) })
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error ?? 'Erro ao analisar as fotos.')
-      setAgentResult({ imgs: agentImgs, categorias: data.categorias ?? [] })
-      setChosenCats([])
+      setAgentResult({ imgs: fotosDoFeed, categorias: data.categorias ?? [] })
     } catch (e) {
       setAgentError(e instanceof Error ? e.message : 'Erro ao analisar as fotos.')
+      // sem o pop-up a falha não teria onde aparecer
+      setAvisoFotos(e instanceof Error ? e.message : 'Erro ao analisar as fotos.')
     } finally {
       setAgentRunning(false)
     }
   }
 
+  // sem botão de salvar: a marcação vai para o Supabase na hora do clique
   const toggleCategory = (cat: string) => {
-    setChosenCats(prev =>
-      prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]
-    )
+    setChosenCats(prev => {
+      const escolhidas = prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]
+      void salvarPreferencia(CATEGORIAS_KEY, escolhidas)
+      return escolhidas
+    })
   }
 
   const removeAgentImg = (idx: number) => {
@@ -1137,52 +1134,19 @@ export default function FeedPage() {
   }
 
   const closeAgent = () => {
-    setAgentImgs(null)
     setAgentResult(null)
     setChosenCats([])
     setAgentError(null)
   }
 
-  const downloadAgentImgs = async () => {
-    if (!agentResult || agentDownloading) return
-    setAgentDownloading(true)
-    try {
-      const JSZip = (await import('jszip')).default
-      const zip = new JSZip()
-      for (const [i, img] of agentResult.imgs.entries()) {
-        const arquivo = await obterArquivo(img)
-        const ext = EXT_BY_MIME[arquivo.type] ?? 'jpg'
-        zip.file(`foto-${i + 1}.${ext}`, arquivo)
-      }
-      const blob = await zip.generateAsync({ type: 'blob' })
-      baixarArquivo(blob, 'fotos-otimizadas.zip')
-    } catch (e) {
-      console.error('Erro ao baixar imagens:', e)
-      setAgentError(`Erro ao baixar as imagens: ${(e as Error).message}`)
-    } finally {
-      setAgentDownloading(false)
-    }
-  }
-
-  const buildFeedFromAgent = () => {
-    if (!agentResult) return
-    // guarda as categorias marcadas para a etapa de legendas
-    void salvarPreferencia(CATEGORIAS_KEY, chosenCats)
-    setPosts(prev => [
-      ...agentResult.imgs.map(img => ({ id: uid(), type: 'single' as const, imgs: [img] })),
-      ...prev
-    ])
-    closeAgent()
-  }
-
   useEffect(() => {
-    if (!agentImgs && !agentResult) return
+    if (!agentResult) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') closeAgent()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [agentImgs, agentResult])
+  }, [agentResult])
 
   // ---- organizar com IA ----
 
@@ -1345,14 +1309,18 @@ export default function FeedPage() {
 
         <div className="w-px h-5 bg-gray-200 dark:bg-zinc-800 mx-2" />
 
-        {/* Etapa 1: entrada de fotos */}
+        {/* Etapa 1: produtos em foco nas fotos do feed */}
         <div className="flex gap-2">
           <button
-            onClick={() => selectInputRef.current?.click()}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 rounded hover:opacity-90 transition-opacity"
+            onClick={runAgent}
+            disabled={fotosDoFeed.length === 0 || agentRunning}
+            title="Identificar os produtos nas fotos da grade"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 rounded hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition-opacity"
           >
-            <Upload size={13} />
-            Selecionar fotos
+            {agentRunning
+              ? <Loader2 size={13} className="animate-spin" />
+              : <MessageSquare size={13} />}
+            {agentRunning ? 'Analisando...' : 'Criar legendas'}
           </button>
 
           <div className="relative" data-menu>
@@ -1699,17 +1667,6 @@ export default function FeedPage() {
         }}
       />
       <input
-        ref={selectInputRef}
-        type="file"
-        multiple
-        accept={`image/*,${EXTENSOES_EXTRAS.join(",")}`}
-        className="hidden"
-        onChange={(e) => {
-          handleAgentUpload(e.target.files)
-          e.target.value = ''
-        }}
-      />
-      <input
         ref={carrInputRef}
         type="file"
         multiple
@@ -1727,55 +1684,6 @@ export default function FeedPage() {
       />
 
       {/* Pop-up pequeno: fotos carregadas, aguardando otimização */}
-      {agentImgs && !agentResult && (
-        <div
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !agentRunning) closeAgent()
-          }}
-        >
-          <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-lg p-6 w-[320px] max-w-full flex flex-col items-center gap-4 text-center">
-            <div className="flex items-center justify-between w-full">
-              <h2 className="text-sm font-medium text-gray-900 dark:text-gray-50">
-                Selecionar fotos
-              </h2>
-              <button
-                onClick={closeAgent}
-                disabled={agentRunning}
-                aria-label="Fechar"
-                className="p-1.5 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded transition-colors disabled:opacity-40"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="w-12 h-12 rounded-full bg-gray-100 dark:bg-zinc-800 flex items-center justify-center text-gray-500 dark:text-gray-400">
-              <Images size={20} />
-            </div>
-
-            <p className="text-sm text-gray-700 dark:text-gray-300">
-              {agentImgs.length} {agentImgs.length === 1 ? 'foto carregada' : 'fotos carregadas'}
-            </p>
-            <p className="text-xs text-gray-500 dark:text-gray-400">
-              O agente vai analisar as imagens e escolher as melhores para o feed.
-            </p>
-
-            <button
-              onClick={runAgent}
-              disabled={agentRunning}
-              className="w-full flex items-center justify-center gap-2 py-2.5 text-sm bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 rounded hover:opacity-90 disabled:opacity-60 disabled:cursor-not-allowed transition-opacity"
-            >
-              {agentRunning ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-              {agentRunning ? 'Otimizando...' : 'Iniciar Otimização'}
-            </button>
-
-            {agentError && (
-              <p className="text-xs text-red-600 dark:text-red-400">{agentError}</p>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Pop-up grande: resultado da seleção do agente */}
       {agentResult && (
         <div
@@ -1865,27 +1773,12 @@ export default function FeedPage() {
             {/* Ações */}
             <div className="flex gap-2 shrink-0">
               <button
-                onClick={downloadAgentImgs}
-                disabled={agentDownloading}
-                className="flex-1 flex items-center justify-center gap-1.5 py-2 text-xs border border-gray-300 dark:border-zinc-700 rounded text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                {agentDownloading ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
-                Baixar
-              </button>
-              <button
                 onClick={runAgent}
                 disabled={agentRunning}
                 className="flex-1 flex items-center justify-center gap-1.5 py-2 text-xs border border-gray-300 dark:border-zinc-700 rounded text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
                 {agentRunning ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
                 Refazer
-              </button>
-              <button
-                onClick={buildFeedFromAgent}
-                className="flex-1 flex items-center justify-center gap-1.5 py-2 text-xs bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 rounded hover:opacity-90 transition-opacity"
-              >
-                <LayoutGrid size={13} />
-                Montar feed
               </button>
             </div>
           </div>
