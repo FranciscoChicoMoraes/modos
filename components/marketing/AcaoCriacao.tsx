@@ -17,53 +17,6 @@ import type { LayoutFeed } from '@/lib/marketing/layoutsFeed'
 
 const uid = () => Math.random().toString(36).slice(2, 10)
 
-const BIBLIOTECA_REFERENCIAS_KEY = 'biblioteca-referencias-marketing'
-
-type BibliotecaReferencia = {
-  id: string
-  nome: string
-  imagens: string[]
-  tags: Array<{ categoria: string; valor: string }>
-}
-
-const obterBibliotecaLocal = (): BibliotecaReferencia[] => {
-  if (typeof window === 'undefined') return []
-
-  try {
-    const raw = window.localStorage.getItem(BIBLIOTECA_REFERENCIAS_KEY)
-    if (!raw) return []
-    const dados = JSON.parse(raw)
-    return Array.isArray(dados) ? dados as BibliotecaReferencia[] : []
-  } catch {
-    return []
-  }
-}
-
-const imagensDaBiblioteca = (consultas: string[], porConsulta: number): ImagemRef[] => {
-  const biblioteca = obterBibliotecaLocal()
-  if (biblioteca.length === 0) return []
-
-  const termos = consultas.map(consulta => consulta.trim().toLowerCase()).filter(Boolean)
-  const itens = biblioteca
-    .filter(item => {
-      if (termos.length === 0) return true
-      const texto = [item.nome, ...item.tags.map(tag => `${tag.categoria} ${tag.valor}`)].join(' ').toLowerCase()
-      return termos.some(termo => texto.includes(termo))
-    })
-    .flatMap(item => item.imagens.map((url, index) => ({
-      id: `${item.id}-${index}`,
-      url,
-      thumb: url,
-      autor: item.nome,
-      fonte: 'Biblioteca local',
-      link: '#',
-      largura: 1080,
-      altura: 1440
-    })))
-
-  return itens.slice(0, porConsulta)
-}
-
 // o layout que a direção escolheu, entre os cadastrados
 const buscarLayout = async (codigo?: string): Promise<LayoutFeed | undefined> => {
   if (!codigo) return undefined

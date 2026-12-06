@@ -18,6 +18,69 @@ const MOCK_JOBS: Job[] = [
   },
 ]
 
+// A candidatura vai direto para o Supabase. Se a rede falhar, ela fica
+// guardada neste navegador e sai sozinha na próxima vez que a página abrir,
+// para nenhuma candidatura se perder pelo caminho.
+const FILA_DE_ENVIO = 'candidaturas:pendentes'
+
+type CandidaturaEnviada = {
+  vagaId: string | null
+  nome: string
+  email: string
+  telefone: string
+  whatsapp: string
+  empresa: string
+  respostas: { [key: string]: string }
+  criadoEm: string
+}
+
+const lerFila = (): CandidaturaEnviada[] => {
+  if (typeof window === 'undefined') return []
+  try {
+    const bruto = window.localStorage.getItem(FILA_DE_ENVIO)
+    const dados = bruto ? JSON.parse(bruto) : []
+    return Array.isArray(dados) ? dados : []
+  } catch {
+    return []
+  }
+}
+
+const guardarParaReenvio = (candidatura: CandidaturaEnviada) => {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(FILA_DE_ENVIO, JSON.stringify([...lerFila(), candidatura]))
+  } catch {
+    /* cota estourada: não há onde guardar */
+  }
+}
+
+const reenviarPendentes = async () => {
+  const fila = lerFila()
+  if (fila.length === 0) return
+
+  const sobraram: CandidaturaEnviada[] = []
+  for (const candidatura of fila) {
+    try {
+      const resposta = await fetch('/api/candidaturas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(candidatura)
+      })
+      const dados = await resposta.json().catch(() => null)
+      if (!resposta.ok || dados?.indisponivel) sobraram.push(candidatura)
+    } catch {
+      sobraram.push(candidatura)
+    }
+  }
+
+  try {
+    if (sobraram.length === 0) window.localStorage.removeItem(FILA_DE_ENVIO)
+    else window.localStorage.setItem(FILA_DE_ENVIO, JSON.stringify(sobraram))
+  } catch {
+    /* segue com a fila como está */
+  }
+}
+
 interface FormData {
   name: string
   email: string
@@ -40,6 +103,11 @@ function FormularioDeCandidatura() {
   })
   const [answers, setAnswers] = useState<{ [key: string]: string }>({})
   const [submitted, setSubmitted] = useState(false)
+  const [enviando, setEnviando] = useState(false)
+
+  useEffect(() => {
+    void reenviarPendentes()
+  }, [])
 
   useEffect(() => {
     if (vagaId) {
@@ -56,7 +124,7 @@ function FormularioDeCandidatura() {
     setAnswers(prev => ({ ...prev, [questionId]: value }))
   }
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
     if (!formData.name.trim() || !formData.email.trim()) {
@@ -72,16 +140,36 @@ function FormularioDeCandidatura() {
       return
     }
 
-    const candidateData = {
-      ...formData,
-      jobId: vagaId,
-      answers: answers,
-      submittedAt: new Date().toISOString(),
+    const candidatura = {
+      vagaId,
+      nome: formData.name,
+      email: formData.email,
+      telefone: formData.phone,
+      whatsapp: formData.whatsapp,
+      empresa: formData.company_name,
+      respostas: answers,
+      criadoEm: new Date().toISOString(),
     }
 
-    localStorage.setItem(`candidatura_${Date.now()}`, JSON.stringify(candidateData))
+    setEnviando(true)
+    try {
+      const resposta = await fetch('/api/candidaturas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(candidatura),
+      })
+      const dados = await resposta.json().catch(() => null)
 
-    setSubmitted(true)
+      if (!resposta.ok || dados?.indisponivel) {
+        // a candidatura não pode sumir: fica guardada e sai no próximo envio
+        guardarParaReenvio(candidatura)
+      }
+    } catch {
+      guardarParaReenvio(candidatura)
+    } finally {
+      setEnviando(false)
+      setSubmitted(true)
+    }
   }
 
   if (!job) {
@@ -250,10 +338,11 @@ function FormularioDeCandidatura() {
           <div className="pt-8 border-t border-gray-200">
             <button
               type="submit"
-              className="w-full bg-black hover:bg-gray-800 text-white font-semibold py-3 rounded-lg transition-colors flex items-center justify-center gap-2"
+              disabled={enviando}
+              className="w-full bg-black hover:bg-gray-800 disabled:opacity-60 text-white font-semibold py-3 rounded-lg transition-colors flex items-center justify-center gap-2"
             >
               <Send size={18} />
-              Enviar Candidatura
+              {enviando ? 'Enviando...' : 'Enviar Candidatura'}
             </button>
           </div>
         </form>

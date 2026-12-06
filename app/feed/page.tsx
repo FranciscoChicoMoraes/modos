@@ -8,6 +8,10 @@ import {
   LayoutGrid, ImagePlus, Building2, CalendarClock, Shrink, FolderOpen, FileArchive
 } from 'lucide-react'
 import { converterSePreciso, ehImagemAceita, EXTENSOES_EXTRAS, otimizarParaJpeg } from '@/lib/imagens'
+import {
+  CHAVE_CATEGORIAS_FEED, CHAVE_EMPRESA_FEED, CHAVE_PERFIL_FEED,
+  lerCopiaLocal, lerPreferenciasRemotas, salvarPreferencia
+} from '@/lib/preferencias'
 
 // presets da otimização: o padrão mantém o tamanho da foto e só troca a
 // compressão, para não perder nitidez em pele e produto
@@ -67,7 +71,7 @@ interface AgentResult {
   categorias: string[]   // produtos identificados nas imagens
 }
 
-const CATEGORIAS_KEY = 'feed:categorias'
+const CATEGORIAS_KEY = CHAVE_CATEGORIAS_FEED
 
 const DEFAULT_PROFILE: Profile = {
   name: 'Nome da Empresa',
@@ -75,8 +79,8 @@ const DEFAULT_PROFILE: Profile = {
   avatar: ''
 }
 
-const PROFILE_KEY = 'feed:profile'
-const EMPRESA_KEY = 'feed:empresa'
+const PROFILE_KEY = CHAVE_PERFIL_FEED
+const EMPRESA_KEY = CHAVE_EMPRESA_FEED
 
 const STATUS_ROTULO: Record<StatusPost, string> = {
   rascunho: 'Rascunho',
@@ -280,21 +284,30 @@ export default function FeedPage() {
   const modalDragIdxRef = useRef<number | null>(null)
   const panRef = useRef<{ sx: number; sy: number; tx: number; ty: number } | null>(null)
 
-  // ---- perfil (localStorage) ----
+  // ---- perfil e empresa (Supabase, com cópia no navegador) ----
 
+  // a cópia local abre a tela na hora; o Supabase chega logo depois e manda
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(PROFILE_KEY)
-      if (raw) setProfile({ ...DEFAULT_PROFILE, ...JSON.parse(raw) })
-    } catch { /* perfil corrompido: usa o padrão */ }
-    setProfileLoaded(true)
+    const local = lerCopiaLocal<Partial<Profile>>(PROFILE_KEY)
+    if (local) setProfile(prev => ({ ...prev, ...local }))
+
+    let ativo = true
+    const buscar = async () => {
+      const remotas = await lerPreferenciasRemotas()
+      if (!ativo) return
+      const salvo = remotas?.[PROFILE_KEY] as Partial<Profile> | undefined
+      if (salvo) setProfile({ ...DEFAULT_PROFILE, ...salvo })
+      setProfileLoaded(true)
+    }
+    void buscar()
+    // sem rede a tela não pode ficar travada esperando
+    const destravar = setTimeout(() => { if (ativo) setProfileLoaded(true) }, 4000)
+    return () => { ativo = false; clearTimeout(destravar) }
   }, [])
 
   useEffect(() => {
     if (!profileLoaded) return
-    try {
-      localStorage.setItem(PROFILE_KEY, JSON.stringify(profile))
-    } catch { /* quota excedida: segue sem persistir */ }
+    void salvarPreferencia(PROFILE_KEY, profile)
   }, [profile, profileLoaded])
 
   // ---- empresas ----
@@ -311,10 +324,11 @@ export default function FeedPage() {
       } catch (e) {
         console.error('Erro ao carregar empresas:', e)
       }
-      try {
-        const salva = localStorage.getItem(EMPRESA_KEY)
-        if (salva) setEmpresaId(salva)
-      } catch { /* segue sem empresa */ }
+      const local = lerCopiaLocal<string>(EMPRESA_KEY)
+      if (local) setEmpresaId(local)
+      const remotas = await lerPreferenciasRemotas()
+      const salva = remotas?.[EMPRESA_KEY]
+      if (typeof salva === 'string' && salva) setEmpresaId(salva)
       setEmpresaPronta(true)
     }
     carregar()
@@ -322,10 +336,7 @@ export default function FeedPage() {
 
   useEffect(() => {
     if (!empresaPronta) return
-    try {
-      if (empresaId) localStorage.setItem(EMPRESA_KEY, empresaId)
-      else localStorage.removeItem(EMPRESA_KEY)
-    } catch { /* quota excedida */ }
+    void salvarPreferencia(EMPRESA_KEY, empresaId ?? '')
   }, [empresaId, empresaPronta])
 
   const empresaAtual = empresas.find(e => e.id === empresaId) ?? null
@@ -1195,9 +1206,7 @@ export default function FeedPage() {
   const buildFeedFromAgent = () => {
     if (!agentResult) return
     // guarda as categorias marcadas para a etapa de legendas
-    try {
-      localStorage.setItem(CATEGORIAS_KEY, JSON.stringify(chosenCats))
-    } catch { /* quota excedida: segue sem persistir */ }
+    void salvarPreferencia(CATEGORIAS_KEY, chosenCats)
     setPosts(prev => [
       ...agentResult.imgs.map(img => ({ id: uid(), type: 'single' as const, imgs: [img] })),
       ...prev
