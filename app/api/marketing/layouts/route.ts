@@ -1,13 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
+import { supabaseServidor as supabase } from '@/lib/supabaseServidor'
 import {
   LAYOUTS_INICIAIS, lerSequencia, montarLayout, type LayoutFeed
 } from '@/lib/marketing/layoutsFeed'
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-)
 
 const semTabela = (mensagem?: string) =>
   Boolean(mensagem && /could not find the table|does not exist/i.test(mensagem))

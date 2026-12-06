@@ -1,13 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
+import { supabaseServidor as supabase } from '@/lib/supabaseServidor'
 import type { Campanha } from '@/lib/marketing/campanhas'
 
 // Campanhas ficam na tabela "campanhas"; as ações têm rota própria.
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-)
 
 // enquanto a migração não roda, o app segue com o armazenamento local
 const semTabela = (mensagem?: string) =>

@@ -1,15 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
-
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY
-
-console.log('API Route Init - URL:', supabaseUrl ? '✓' : '✗', 'Key:', supabaseKey ? '✓' : '✗')
-
-const supabase = createClient(
-  supabaseUrl!,
-  supabaseKey!
-)
+import { supabaseServidor as supabase } from '@/lib/supabaseServidor'
 
 export async function GET(req: NextRequest) {
   try {

@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 
-const client = new Anthropic()
+// criado sob demanda: no topo do módulo, o construtor derruba o build
+// quando a chave não está no ambiente que gera as páginas
+const obterClient = () => new Anthropic()
 
 export async function POST(req: NextRequest) {
   try {
@@ -22,7 +24,7 @@ O vídeo é para redes sociais, com foco em marketing, gestão de pessoas e inov
 Tom: real, direto, sem clichês.
 Estrutura: abertura impactante → desenvolvimento → CTA.`
 
-    const message = await client.messages.create({
+    const message = await obterClient().messages.create({
       model: 'claude-sonnet-4-20250514',
       max_tokens: 1024,
       system: systemPrompt,

@@ -1,12 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
-
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+import { supabaseServidor as supabase } from '@/lib/supabaseServidor'
 
 // service_role: o upload roda no servidor e não esbarra nas regras de
 // segurança do Storage, como acontecia ao enviar direto do navegador
-const supabase = createClient(supabaseUrl!, supabaseKey!)
 
 const BUCKET = 'avatares'
 

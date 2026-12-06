@@ -9,16 +9,12 @@ import {
 import { createClient } from '@supabase/supabase-js'
 import { v4 as uuidv4 } from 'uuid'
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+// os valores de reserva existem só para o build: com string vazia o
+// createClient lança e derruba a geração da página
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://exemplo.supabase.co'
+const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'chave-ausente'
 
-console.log('Supabase URL:', supabaseUrl)
-console.log('Supabase Key loaded:', !!supabaseKey)
-
-const supabase = createClient(
-  supabaseUrl || '',
-  supabaseKey || ''
-)
+const supabase = createClient(supabaseUrl, supabaseKey)
 
 interface Tarefa {
   id: string
