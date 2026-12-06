@@ -10,7 +10,8 @@ import {
 import { converterSePreciso, ehImagemAceita, EXTENSOES_EXTRAS, otimizarParaJpeg } from '@/lib/imagens'
 import {
   CHAVE_CATEGORIAS_FEED, CHAVE_EMPRESA_FEED, CHAVE_PERFIL_FEED,
-  lerCopiaLocal, lerPreferenciasRemotas, salvarPreferencia
+  apagarPreferencia, gravarCopiaLocal, lerCopiaLocal, lerPreferenciasRemotas,
+  salvarPreferencia
 } from '@/lib/preferencias'
 
 // presets da otimização: o padrão mantém o tamanho da foto e só troca a
@@ -283,6 +284,8 @@ export default function FeedPage() {
   const replaceIdRef = useRef<string | null>(null)
   const modalDragIdxRef = useRef<number | null>(null)
   const panRef = useRef<{ sx: number; sy: number; tx: number; ty: number } | null>(null)
+  // vira true quando o Supabase responde: antes disso nada sobe para lá
+  const nuvemLidaRef = useRef(false)
 
   // ---- perfil e empresa (Supabase, com cópia no navegador) ----
 
@@ -295,8 +298,11 @@ export default function FeedPage() {
     const buscar = async () => {
       const remotas = await lerPreferenciasRemotas()
       if (!ativo) return
-      const salvo = remotas?.[PROFILE_KEY] as Partial<Profile> | undefined
-      if (salvo) setProfile({ ...DEFAULT_PROFILE, ...salvo })
+      if (remotas) {
+        nuvemLidaRef.current = true
+        const salvo = remotas[PROFILE_KEY] as Partial<Profile> | undefined
+        if (salvo) setProfile({ ...DEFAULT_PROFILE, ...salvo })
+      }
       setProfileLoaded(true)
     }
     void buscar()
@@ -305,9 +311,12 @@ export default function FeedPage() {
     return () => { ativo = false; clearTimeout(destravar) }
   }, [])
 
+  // enquanto a nuvem não respondeu, grava só aqui: mandar o perfil padrão
+  // para o Supabase apagaria por cima do perfil de verdade
   useEffect(() => {
     if (!profileLoaded) return
-    void salvarPreferencia(PROFILE_KEY, profile)
+    if (nuvemLidaRef.current) void salvarPreferencia(PROFILE_KEY, profile)
+    else gravarCopiaLocal(PROFILE_KEY, profile)
   }, [profile, profileLoaded])
 
   // ---- empresas ----
@@ -327,8 +336,11 @@ export default function FeedPage() {
       const local = lerCopiaLocal<string>(EMPRESA_KEY)
       if (local) setEmpresaId(local)
       const remotas = await lerPreferenciasRemotas()
-      const salva = remotas?.[EMPRESA_KEY]
-      if (typeof salva === 'string' && salva) setEmpresaId(salva)
+      if (remotas) {
+        nuvemLidaRef.current = true
+        const salva = remotas[EMPRESA_KEY]
+        if (typeof salva === 'string' && salva) setEmpresaId(salva)
+      }
       setEmpresaPronta(true)
     }
     carregar()
@@ -336,7 +348,9 @@ export default function FeedPage() {
 
   useEffect(() => {
     if (!empresaPronta) return
-    void salvarPreferencia(EMPRESA_KEY, empresaId ?? '')
+    if (!nuvemLidaRef.current) return gravarCopiaLocal(EMPRESA_KEY, empresaId ?? null)
+    if (empresaId) void salvarPreferencia(EMPRESA_KEY, empresaId)
+    else void apagarPreferencia(EMPRESA_KEY)
   }, [empresaId, empresaPronta])
 
   const empresaAtual = empresas.find(e => e.id === empresaId) ?? null
