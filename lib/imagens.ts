@@ -156,15 +156,175 @@ const extrairPreviaDng = async (file: File): Promise<Blob> => {
 
 // ---- entrada única usada pelo app ----
 
+// o conversor de HEIC rejeita com um objeto próprio, não com Error: sem isto
+// a tela mostrava sempre "formato não reconhecido" e escondia a causa
+const motivoDoErro = (erro: unknown): string => {
+  if (erro instanceof Error) return erro.message
+  if (erro && typeof erro === 'object') {
+    const bruto = erro as { message?: unknown; code?: unknown }
+    const mensagem = typeof bruto.message === 'string' ? bruto.message : ''
+    const codigo = bruto.code !== undefined ? `código ${String(bruto.code)}` : ''
+    const junto = [mensagem, codigo].filter(Boolean).join(', ')
+    if (junto) return junto
+  }
+  return typeof erro === 'string' && erro ? erro : 'motivo desconhecido'
+}
+
+// leitor principal de HEIC: usa a libheif atual, que lê os arquivos de 10 bits
+// gravados pelo iPhone (os que o leitor antigo recusava)
+const heicPorHeicTo = async (file: File): Promise<Blob> => {
+  const { heicTo } = await import('heic-to/next')
+  return heicTo({ blob: file, type: 'image/jpeg', quality: 0.92 })
+}
+
+// reserva: libheif antiga, ainda útil em arquivos que a nova recusa
+const heicPorHeic2any = async (file: File): Promise<Blob> => {
+  const heic2any = (await import('heic2any')).default
+  const convertido = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 })
+  return (Array.isArray(convertido) ? convertido[0] : convertido) as Blob
+}
+
+const converterHeic = async (file: File): Promise<Blob> => {
+  try {
+    return await heicPorHeicTo(file)
+  } catch (erroNovo) {
+    try {
+      return await heicPorHeic2any(file)
+    } catch (erroAntigo) {
+      throw new Error(`${motivoDoErro(erroNovo)}; reserva: ${motivoDoErro(erroAntigo)}`)
+    }
+  }
+}
+
 export const converterSePreciso = async (file: File): Promise<File> => {
   if (ehHeic(file)) {
-    const heic2any = (await import('heic2any')).default
-    const convertido = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 })
-    const blob = Array.isArray(convertido) ? convertido[0] : convertido
-    return paraArquivoJpeg(blob as Blob, file.name)
+    return paraArquivoJpeg(await converterHeic(file), file.name)
   }
   if (ehDng(file)) {
     return paraArquivoJpeg(await extrairPreviaDng(file), file.name)
   }
   return file
+}
+
+// ---- otimização para trabalhar no Lightroom ----
+
+// Mantém o tamanho da foto e troca a compressão por uma mais leve, em JPEG.
+// A ideia é reduzir o peso sem perda visível em pele e produto.
+export interface OpcoesDeOtimizacao {
+  // maior lado em pixels; 0 mantém a resolução original
+  ladoMaior: number
+  // 0 a 1; acima de 0.9 a diferença passa a ser imperceptível
+  qualidade: number
+}
+
+export interface FotoOtimizada {
+  arquivo: File
+  antes: number
+  depois: number
+}
+
+// o Lightroom lê a data, a câmera e a lente do bloco EXIF, que o canvas
+// descarta: este trecho copia o bloco do original para o arquivo novo
+const copiarExif = async (original: Blob, novo: Blob): Promise<Blob> => {
+  const bytesOriginais = new Uint8Array(await original.arrayBuffer())
+  if (bytesOriginais[0] !== 0xff || bytesOriginais[1] !== 0xd8) return novo
+
+  // procura o segmento APP1 (EXIF) logo no começo do arquivo
+  let p = 2
+  let exif: Uint8Array | null = null
+  while (p + 4 <= bytesOriginais.length && bytesOriginais[p] === 0xff) {
+    const marcador = bytesOriginais[p + 1]
+    const tamanho = (bytesOriginais[p + 2] << 8) | bytesOriginais[p + 3]
+    if (marcador === 0xe1) {
+      exif = bytesOriginais.slice(p, p + 2 + tamanho)
+      break
+    }
+    // SOS: daqui para frente são dados da imagem
+    if (marcador === 0xda) break
+    p += 2 + tamanho
+  }
+  if (!exif) return novo
+
+  const bytesNovos = new Uint8Array(await novo.arrayBuffer())
+  if (bytesNovos[0] !== 0xff || bytesNovos[1] !== 0xd8) return novo
+
+  // reinsere o bloco logo após o início do arquivo novo
+  const saida = new Uint8Array(bytesNovos.length + exif.length)
+  saida.set(bytesNovos.slice(0, 2), 0)
+  saida.set(exif, 2)
+  saida.set(bytesNovos.slice(2), 2 + exif.length)
+  return new Blob([saida], { type: 'image/jpeg' })
+}
+
+// abre a foto da forma mais barata possível: primeiro pelo próprio navegador,
+// que lê HEIC no Safari e no macOS, e só então pela conversão por software
+const abrirParaDesenho = async (file: File): Promise<{ bitmap: ImageBitmap; origem: Blob }> => {
+  const precisaConverter = ehHeic(file) || ehDng(file)
+  if (!precisaConverter) {
+    try {
+      return {
+        bitmap: await createImageBitmap(file, { imageOrientation: 'from-image' }),
+        origem: file
+      }
+    } catch {
+      // segue para a conversão por software
+    }
+  }
+
+  let convertido: File
+  try {
+    convertido = await converterSePreciso(file)
+  } catch (erro) {
+    throw new Error(`não foi possível converter (${motivoDoErro(erro)})`)
+  }
+
+  try {
+    return {
+      bitmap: await createImageBitmap(convertido, { imageOrientation: 'from-image' }),
+      origem: convertido
+    }
+  } catch {
+    // alguns navegadores não aceitam a opção de orientação em arquivo convertido
+    return {
+      bitmap: await createImageBitmap(convertido),
+      origem: convertido
+    }
+  }
+}
+
+export const otimizarParaJpeg = async (
+  file: File,
+  { ladoMaior, qualidade }: OpcoesDeOtimizacao
+): Promise<FotoOtimizada> => {
+  const { bitmap, origem } = await abrirParaDesenho(file)
+  const maior = Math.max(bitmap.width, bitmap.height)
+  const escala = ladoMaior > 0 && maior > ladoMaior ? ladoMaior / maior : 1
+  const largura = Math.round(bitmap.width * escala)
+  const altura = Math.round(bitmap.height * escala)
+
+  const canvas = document.createElement('canvas')
+  canvas.width = largura
+  canvas.height = altura
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('canvas 2d indisponível')
+  // JPEG não guarda transparência: sem este fundo, um PNG transparente
+  // sairia com as áreas vazias em preto
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, largura, altura)
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(bitmap, 0, 0, largura, altura)
+  bitmap.close()
+
+  const blob = await new Promise<Blob | null>(resolve =>
+    canvas.toBlob(resolve, 'image/jpeg', qualidade)
+  )
+  if (!blob) throw new Error('não foi possível gerar o JPEG')
+
+  const comExif = await copiarExif(origem, blob)
+  return {
+    arquivo: paraArquivoJpeg(comExif, file.name),
+    antes: file.size,
+    depois: comExif.size
+  }
 }

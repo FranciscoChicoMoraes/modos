@@ -5,9 +5,24 @@ import {
   Settings, Share2, Trash2, Plus, Minus, Maximize2,
   Play, Images, Check, Camera, Pencil, X, Download, Loader2, ImageDown,
   ChevronLeft, ChevronRight, ChevronDown, Sparkles, Upload, RefreshCw,
-  LayoutGrid, ImagePlus, Building2, CalendarClock
+  LayoutGrid, ImagePlus, Building2, CalendarClock, Shrink, FolderOpen, FileArchive
 } from 'lucide-react'
-import { converterSePreciso, ehImagemAceita, EXTENSOES_EXTRAS } from '@/lib/imagens'
+import { converterSePreciso, ehImagemAceita, EXTENSOES_EXTRAS, otimizarParaJpeg } from '@/lib/imagens'
+
+// presets da otimização: o padrão mantém o tamanho da foto e só troca a
+// compressão, para não perder nitidez em pele e produto
+const PERFIS_DE_OTIMIZACAO = [
+  { id: 'maxima', nome: 'Máxima', detalhe: 'Mantém a resolução', ladoMaior: 0, qualidade: 0.95 },
+  { id: 'equilibrada', nome: 'Equilibrada', detalhe: 'Até 4000 px', ladoMaior: 4000, qualidade: 0.92 },
+  { id: 'leve', nome: 'Leve', detalhe: 'Até 2560 px', ladoMaior: 2560, qualidade: 0.88 }
+] as const
+
+type PerfilDeOtimizacao = (typeof PERFIS_DE_OTIMIZACAO)[number]['id']
+
+const pesoLegivel = (bytes: number) => {
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${Math.max(Math.round(bytes / 1024), 1)} KB`
+}
 
 type PostType = 'single' | 'carousel' | 'reels'
 
@@ -76,6 +91,20 @@ const paraCampoDataHora = (iso?: string | null) => {
   if (Number.isNaN(d.getTime())) return ''
   const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+// entrega o arquivo ao navegador. A URL temporária só é revogada depois,
+// porque revogar no mesmo instante do clique cancela o download
+const baixarArquivo = (blob: Blob, nome: string) => {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = nome
+  a.rel = 'noopener'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
 // nome dos arquivos exportados: Feed + empresa + data + Modos Operandi
@@ -213,6 +242,18 @@ export default function FeedPage() {
   const [exportOpen, setExportOpen] = useState(false)
   // aviso visível quando alguma foto não pôde ser lida
   const [avisoFotos, setAvisoFotos] = useState<string | null>(null)
+
+  // ---- otimização de fotos para o Lightroom ----
+  const [otimAberta, setOtimAberta] = useState(false)
+  const [otimPerfil, setOtimPerfil] = useState<PerfilDeOtimizacao>('equilibrada')
+  const [otimRodando, setOtimRodando] = useState(false)
+  const [otimProgresso, setOtimProgresso] = useState({ feitas: 0, total: 0 })
+  const [otimResultado, setOtimResultado] = useState<
+    { arquivos: File[]; antes: number; depois: number; falhas: string[]; motivo?: string } | null
+  >(null)
+  const [otimErro, setOtimErro] = useState<string | null>(null)
+  const otimFotosRef = useRef<HTMLInputElement>(null)
+  const otimPastaRef = useRef<HTMLInputElement>(null)
 
   // limpar o feed: o botão fica apagado até o atalho chamá-lo
   const [limparEmDestaque, setLimparEmDestaque] = useState(false)
@@ -760,6 +801,106 @@ export default function FeedPage() {
     if (editId && !posts.some(p => p.id === editId)) setEditId(null)
   }, [posts, editId])
 
+  // ---- otimização: aceita fotos soltas, uma pasta ou um ZIP ----
+
+  const extrairDoZip = async (arquivo: File): Promise<File[]> => {
+    const JSZip = (await import('jszip')).default
+    const zip = await JSZip.loadAsync(arquivo)
+    const achados: File[] = []
+    for (const entrada of Object.values(zip.files)) {
+      // ignora pastas e o lixo que o macOS coloca dentro do ZIP
+      if (entrada.dir || entrada.name.startsWith('__MACOSX/')) continue
+      const nome = entrada.name.split('/').pop() ?? entrada.name
+      if (nome.startsWith('.')) continue
+      const blob = await entrada.async('blob')
+      const possivel = new File([blob], nome, { type: blob.type })
+      if (ehImagemAceita(possivel) || /\.(jpe?g|png|webp|heic|heif|dng|tiff?)$/i.test(nome)) {
+        achados.push(possivel)
+      }
+    }
+    return achados
+  }
+
+  const otimizarFotos = async (lista: FileList | null) => {
+    const escolhidos = Array.from(lista ?? [])
+    if (escolhidos.length === 0) return
+
+    setOtimErro(null)
+    setOtimResultado(null)
+    setOtimRodando(true)
+    setOtimProgresso({ feitas: 0, total: 0 })
+
+    try {
+      // um ZIP vira a lista de fotos que ele guarda
+      const fotos: File[] = []
+      for (const arquivo of escolhidos) {
+        if (/\.zip$/i.test(arquivo.name) || arquivo.type === 'application/zip') {
+          fotos.push(...await extrairDoZip(arquivo))
+        } else if (ehImagemAceita(arquivo)) {
+          fotos.push(arquivo)
+        }
+      }
+
+      if (fotos.length === 0) {
+        setOtimErro('Nenhuma foto encontrada no que você enviou.')
+        return
+      }
+
+      const perfil = PERFIS_DE_OTIMIZACAO.find(p => p.id === otimPerfil) ?? PERFIS_DE_OTIMIZACAO[1]
+      setOtimProgresso({ feitas: 0, total: fotos.length })
+
+      const arquivos: File[] = []
+      const falhas: string[] = []
+      let motivo = ''
+      let antes = 0
+      let depois = 0
+
+      for (const [i, foto] of fotos.entries()) {
+        try {
+          const otimizada = await otimizarParaJpeg(foto, {
+            ladoMaior: perfil.ladoMaior,
+            qualidade: perfil.qualidade
+          })
+          arquivos.push(otimizada.arquivo)
+          antes += otimizada.antes
+          depois += otimizada.depois
+        } catch (erro) {
+          console.error(`Falha ao otimizar ${foto.name}:`, erro)
+          falhas.push(foto.name)
+          if (!motivo) motivo = erro instanceof Error ? erro.message : String(erro)
+        }
+        setOtimProgresso({ feitas: i + 1, total: fotos.length })
+        // devolve o fôlego para a tela entre uma foto e outra
+        await new Promise(r => setTimeout(r, 0))
+      }
+
+      if (arquivos.length === 0) {
+        setOtimErro(`Nenhuma foto pôde ser otimizada${motivo ? `: ${motivo}` : '.'}`)
+        return
+      }
+      setOtimResultado({ arquivos, antes, depois, falhas, motivo })
+    } catch (e) {
+      console.error('Erro na otimização:', e)
+      setOtimErro(`Erro ao otimizar: ${(e as Error).message}`)
+    } finally {
+      setOtimRodando(false)
+      if (otimFotosRef.current) otimFotosRef.current.value = ''
+      if (otimPastaRef.current) otimPastaRef.current.value = ''
+    }
+  }
+
+  const baixarOtimizadas = async () => {
+    if (!otimResultado) return
+    const JSZip = (await import('jszip')).default
+    const zip = new JSZip()
+    otimResultado.arquivos.forEach(arquivo => zip.file(arquivo.name, arquivo))
+    const blob = await zip.generateAsync({ type: 'blob' })
+    const hoje = new Date()
+    const p = (n: number) => String(n).padStart(2, '0')
+    const data = `${p(hoje.getDate())}-${p(hoje.getMonth() + 1)}-${hoje.getFullYear()}`
+    baixarArquivo(blob, `Fotos otimizadas ${data} Modos Operandi.zip`)
+  }
+
   // ---- exportação ZIP com renomeação automática ----
 
   const EXT_BY_MIME: Record<string, string> = {
@@ -774,28 +915,49 @@ export default function FeedPage() {
   const exportZip = async () => {
     if (posts.length === 0 || exporting) return
     setExporting(true)
+    setAvisoFotos(null)
     try {
       const JSZip = (await import('jszip')).default
       const zip = new JSZip()
+      let guardadas = 0
+      const falhas: string[] = []
+
       for (const [idx, post] of posts.entries()) {
         // numeração cronológica: a 1ª postagem (canto inferior direito) = 1
         const num = posts.length - idx
         for (const [page, img] of post.imgs.entries()) {
-          // arquivo original intacto, sem recompressão
-          const arquivo = await obterArquivo(img)
-          const ext = EXT_BY_MIME[arquivo.type] ?? 'jpg'
-          const name = page === 0 ? `${num}.${ext}` : `${num}-${page}.${ext}`
-          zip.file(name, arquivo)
+          const name = page === 0 ? String(num) : `${num}-${page}`
+          try {
+            // arquivo original intacto, sem recompressão
+            const arquivo = await obterArquivo(img)
+            const ext = EXT_BY_MIME[arquivo.type] ?? 'jpg'
+            zip.file(`${name}.${ext}`, arquivo)
+            guardadas++
+          } catch (erro) {
+            // uma foto com problema não derruba o pacote inteiro
+            console.error(`Foto ${name} ficou de fora do ZIP:`, erro)
+            falhas.push(name)
+          }
         }
       }
+
+      if (guardadas === 0) {
+        setAvisoFotos('Não foi possível baixar nenhuma foto para o ZIP. Verifique a conexão e tente de novo.')
+        return
+      }
+
       const blob = await zip.generateAsync({ type: 'blob' })
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = nomeExport(empresaAtual?.nome, '.zip')
-      a.click()
-      URL.revokeObjectURL(a.href)
+      baixarArquivo(blob, nomeExport(empresaAtual?.nome, '.zip'))
+
+      if (falhas.length > 0) {
+        const uma = falhas.length === 1
+        setAvisoFotos(
+          `${falhas.length} ${uma ? 'foto ficou' : 'fotos ficaram'} de fora do ZIP: ${falhas.slice(0, 3).join(', ')}${falhas.length > 3 ? '...' : ''}`
+        )
+      }
     } catch (e) {
       console.error('Erro ao exportar ZIP:', e)
+      setAvisoFotos(`Erro ao exportar o ZIP: ${(e as Error).message}`)
     } finally {
       setExporting(false)
     }
@@ -934,13 +1096,10 @@ export default function FeedPage() {
         canvas.toBlob(resolve, 'image/jpeg', 0.95)
       )
       if (!blob) throw new Error('falha ao gerar JPEG')
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = nomeExport(empresaAtual?.nome, '.jpg')
-      a.click()
-      URL.revokeObjectURL(a.href)
+      baixarArquivo(blob, nomeExport(empresaAtual?.nome, '.jpg'))
     } catch (e) {
       console.error('Erro ao exportar prévia:', e)
+      setAvisoFotos(`Erro ao exportar a prévia: ${(e as Error).message}`)
     } finally {
       setExportingPreview(false)
     }
@@ -1024,13 +1183,10 @@ export default function FeedPage() {
         zip.file(`foto-${i + 1}.${ext}`, arquivo)
       }
       const blob = await zip.generateAsync({ type: 'blob' })
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = 'fotos-otimizadas.zip'
-      a.click()
-      URL.revokeObjectURL(a.href)
+      baixarArquivo(blob, 'fotos-otimizadas.zip')
     } catch (e) {
       console.error('Erro ao baixar imagens:', e)
+      setAgentError(`Erro ao baixar as imagens: ${(e as Error).message}`)
     } finally {
       setAgentDownloading(false)
     }
@@ -1322,6 +1478,15 @@ export default function FeedPage() {
         >
           <Trash2 size={13} />
           Limpar feed
+        </button>
+
+        <button
+          onClick={() => setOtimAberta(true)}
+          title="Deixar fotos mais leves para o Lightroom"
+          className="flex items-center gap-1.5 px-3 py-1.5 text-xs border border-gray-300 dark:border-zinc-700 rounded text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors"
+        >
+          <Shrink size={13} />
+          Otimização
         </button>
 
         {/* Etapas 2 e 3: montar e exportar */}
@@ -2127,6 +2292,144 @@ export default function FeedPage() {
                 />
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Otimização de fotos para o Lightroom */}
+      {otimAberta && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !otimRodando) setOtimAberta(false)
+          }}
+        >
+          <div className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-800 rounded-lg p-5 w-[440px] max-w-full max-h-[85vh] overflow-y-auto scrollbar-thin flex flex-col gap-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-medium text-gray-900 dark:text-gray-50">Otimização</h2>
+                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  Deixa as fotos mais leves para trabalhar no Lightroom, em JPEG e sem perder nitidez.
+                </p>
+              </div>
+              <button
+                onClick={() => setOtimAberta(false)}
+                disabled={otimRodando}
+                aria-label="Fechar"
+                className="p-1.5 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded transition-colors disabled:opacity-40"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-2">
+                Qualidade
+              </p>
+              <div className="grid grid-cols-3 gap-2">
+                {PERFIS_DE_OTIMIZACAO.map(perfil => (
+                  <button
+                    key={perfil.id}
+                    onClick={() => setOtimPerfil(perfil.id)}
+                    disabled={otimRodando}
+                    className={`px-2 py-2 rounded border text-left transition-colors disabled:opacity-40 ${
+                      otimPerfil === perfil.id
+                        ? 'border-gray-900 dark:border-gray-100 bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900'
+                        : 'border-gray-300 dark:border-zinc-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    <span className="block text-xs font-medium">{perfil.nome}</span>
+                    <span className="block text-[10px] opacity-70">{perfil.detalhe}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => otimFotosRef.current?.click()}
+                disabled={otimRodando}
+                className="flex items-center justify-center gap-2 py-2.5 text-xs border border-gray-300 dark:border-zinc-700 rounded text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-40"
+              >
+                <FileArchive size={14} />
+                Fotos ou ZIP
+              </button>
+              <button
+                onClick={() => otimPastaRef.current?.click()}
+                disabled={otimRodando}
+                className="flex items-center justify-center gap-2 py-2.5 text-xs border border-gray-300 dark:border-zinc-700 rounded text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-40"
+              >
+                <FolderOpen size={14} />
+                Pasta
+              </button>
+            </div>
+
+            {otimRodando && (
+              <div className="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-400">
+                <Loader2 size={14} className="animate-spin" />
+                {otimProgresso.total > 0
+                  ? `Otimizando ${otimProgresso.feitas} de ${otimProgresso.total}...`
+                  : 'Lendo os arquivos...'}
+              </div>
+            )}
+
+            {otimErro && (
+              <p className="text-xs text-amber-700 dark:text-amber-400">{otimErro}</p>
+            )}
+
+            {otimResultado && !otimRodando && (
+              <div className="flex flex-col gap-3 border border-gray-200 dark:border-zinc-800 rounded-lg p-3">
+                <div className="flex items-center justify-between text-xs text-gray-700 dark:text-gray-300">
+                  <span>
+                    {otimResultado.arquivos.length}{' '}
+                    {otimResultado.arquivos.length === 1 ? 'foto pronta' : 'fotos prontas'}
+                  </span>
+                  <span className="text-gray-500 dark:text-gray-400">
+                    {pesoLegivel(otimResultado.antes)} para {pesoLegivel(otimResultado.depois)}
+                  </span>
+                </div>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  {otimResultado.antes > otimResultado.depois
+                    ? `${Math.round((1 - otimResultado.depois / otimResultado.antes) * 100)}% mais leves, com a data e os dados da câmera preservados.`
+                    : 'O JPEG ficou maior que o original, o que é normal quando a foto vem em HEIC. Use Equilibrada ou Leve para ganhar peso de volta.'}
+                </p>
+                {otimResultado.falhas.length > 0 && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                    {otimResultado.falhas.length}{' '}
+                    {otimResultado.falhas.length === 1 ? 'não pôde ser lida' : 'não puderam ser lidas'}:{' '}
+                    {otimResultado.falhas.slice(0, 3).join(', ')}
+                    {otimResultado.falhas.length > 3 ? '...' : ''}
+                    {otimResultado.motivo ? ` (${otimResultado.motivo})` : ''}
+                  </p>
+                )}
+                <button
+                  onClick={baixarOtimizadas}
+                  className="w-full flex items-center justify-center gap-2 py-2 text-xs bg-gray-900 dark:bg-gray-100 text-white dark:text-gray-900 rounded hover:opacity-90 transition-opacity"
+                >
+                  <Download size={14} />
+                  Baixar ZIP
+                </button>
+              </div>
+            )}
+
+            <input
+              ref={otimFotosRef}
+              type="file"
+              accept={`image/*,.zip,${EXTENSOES_EXTRAS.join(',')}`}
+              multiple
+              onChange={(e) => otimizarFotos(e.target.files)}
+              className="hidden"
+            />
+            <input
+              ref={otimPastaRef}
+              type="file"
+              multiple
+              // @ts-expect-error atributo de pasta aceito pelos navegadores
+              webkitdirectory=""
+              directory=""
+              onChange={(e) => otimizarFotos(e.target.files)}
+              className="hidden"
+            />
           </div>
         </div>
       )}
